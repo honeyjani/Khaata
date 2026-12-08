@@ -1,4 +1,4 @@
-// onboarding.jsx — welcome → API key → connect source → processing → done
+	// onboarding.jsx — welcome → API key → connect source → processing → done
 
 const Onboarding = ({ onDone }) => {
   const [step, setStep] = React.useState(0);
@@ -86,52 +86,29 @@ const Feature = ({ emoji, title, desc }) => (
 );
 
 const SetupAPIKey = ({ apiKey, setApiKey, onNext, onBack }) => {
-  const [checking, setChecking] = React.useState(false);
-  const [error, setError] = React.useState('');
-  const saved = AI_CONFIG.getKey();
-
-  async function handleNext() {
-    const k = apiKey.trim();
-    if (!k) { setError('Please enter your Gemini API key.'); return; }
-    setChecking(true); setError('');
-    try {
-      await AI_CONFIG.validateKey(k);
-      onNext();
-    } catch(e) {
-      if (e.message === 'INVALID_API_KEY') setError('Invalid key — make sure you copied the full key from aistudio.google.com.');
-      else if (e.message.includes('Network')) setError('Could not reach Google. Check your internet and try again.');
-      else setError(`Error: ${e.message}`);
-    }
-    setChecking(false);
-  }
-
   return (
     <div className="fade-up" style={{ display:'flex', flexDirection:'column', gap:14, flex:1 }}>
-      <span className="label">Step 2 of 4 · AI setup</span>
-      <h2 className="font-display" style={{ fontSize:26 }}>Connect your AI.</h2>
-      <p style={{ color:'var(--ink-3)', maxWidth:440 }}>khaata. uses Gemini AI (Google) — completely free, no credit card, no limits for personal use.</p>
-      {saved ? (
-        <div className="row gap-3" style={{ padding:'12px 14px', background:'color-mix(in oklab, var(--c2) 18%, var(--paper))', border:'1.25px solid var(--ink)', borderRadius:'var(--r-md)' }}>
-          <div style={{ fontSize:18 }}>✓</div>
-          <div><div style={{ fontWeight:700 }}>API key already saved</div><div style={{ fontSize:12.5, color:'var(--ink-3)' }}>From your last session</div></div>
-          <button className="btn btn-sm btn-ghost" style={{ marginLeft:'auto' }} onClick={()=>{ AI_CONFIG.clearKey(); setApiKey(''); }}>Change</button>
+      <span className="label">Step 2 of 4 · Optional</span>
+      <h2 className="font-display" style={{ fontSize:26 }}>AI key (optional).</h2>
+      <div className="row gap-3" style={{ padding:'12px 14px', background:'color-mix(in oklab, var(--c2) 18%, var(--paper))', border:'1.25px solid var(--ink)', borderRadius:'var(--r-md)' }}>
+        <div style={{ fontSize:18 }}>✓</div>
+        <div>
+          <div style={{ fontWeight:700 }}>Works without an API key!</div>
+          <div style={{ fontSize:12.5, color:'var(--ink-3)' }}>Parsing, categorization and insights are all rule-based now — instant and free.</div>
         </div>
-      ) : (
-        <>
-          <div className="col gap-2">
-            <div className="row gap-2" style={{ fontSize:13, color:'var(--ink-2)' }}><span>1.</span><span>Go to <b>aistudio.google.com</b> → Sign in with Google</span></div>
-            <div className="row gap-2" style={{ fontSize:13, color:'var(--ink-2)' }}><span>2.</span><span>Click <b>Get API key</b> → Create API key</span></div>
-            <div className="row gap-2" style={{ fontSize:13, color:'var(--ink-2)' }}><span>3.</span><span>Copy and paste below — free forever, no credit card</span></div>
-          </div>
-          <input type="password" value={apiKey} onChange={e=>setApiKey(e.target.value)} placeholder="AIza..."
-            style={{ font:'inherit', fontSize:14, padding:'12px 14px', border:`1.5px solid ${error?'var(--c6)':'var(--ink)'}`, borderRadius:'var(--r-md)', background:'var(--paper)', color:'var(--ink)', boxShadow:'var(--shadow-1)', outline:'none' }}/>
-          {error && <div style={{ color:'var(--c6)', fontSize:13 }}>{error}</div>}
-        </>
-      )}
+      </div>
+      <p style={{ color:'var(--ink-3)', fontSize:13 }}>
+        A Gemini API key is only needed if your statement has an unusual format the parser can't read. For standard GPay PDFs, skip this step.
+      </p>
+      <div className="col gap-2">
+        <label className="label" style={{ fontSize:11 }}>Gemini API key (optional)</label>
+        <input type="password" value={apiKey} onChange={e=>{ setApiKey(e.target.value); if(e.target.value.trim()) AI_CONFIG.setKey(e.target.value.trim()); else AI_CONFIG.clearKey(); }}
+          placeholder="AIza... (leave blank to skip)"
+          style={{ font:'inherit', fontSize:14, padding:'12px 14px', border:'1.5px solid var(--line-soft)', borderRadius:'var(--r-md)', background:'var(--paper)', color:'var(--ink)', outline:'none' }}/>
+      </div>
       <div className="row between" style={{ marginTop:'auto', paddingTop:12 }}>
         <button className="btn btn-ghost" onClick={onBack}>← Back</button>
-        {saved ? <button className="btn btn-primary" onClick={onNext}>Continue <ArrowRight/></button>
-               : <button className="btn btn-primary" onClick={handleNext} disabled={checking}>{checking?'Checking…':<>Verify & continue <ArrowRight/></>}</button>}
+        <button className="btn btn-primary" onClick={onNext}>Continue <ArrowRight/></button>
       </div>
     </div>
   );
