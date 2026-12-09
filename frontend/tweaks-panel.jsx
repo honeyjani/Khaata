@@ -221,9 +221,11 @@ function TweaksPanel({ title = 'Tweaks', children }) {
       if (t === '__activate_edit_mode') setOpen(true);
       else if (t === '__deactivate_edit_mode') setOpen(false);
     };
+    const onToggle = () => setOpen(o => !o);   // fired by the ⚙ Settings button in the top bar
     window.addEventListener('message', onMsg);
+    window.addEventListener('khaata:settings', onToggle);
     window.parent.postMessage({ type: '__edit_mode_available' }, '*');
-    return () => window.removeEventListener('message', onMsg);
+    return () => { window.removeEventListener('message', onMsg); window.removeEventListener('khaata:settings', onToggle); };
   }, []);
 
   const dismiss = () => {

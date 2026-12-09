@@ -269,7 +269,22 @@ Ill.CatIcon = ({ id, size = 22, color }) => {
         <path d="M4 8 H18 L15 5 M20 16 H6 L9 19" stroke={stroke} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
       </svg>
     );
-    default: return null;
+    case 'services': return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <path d="M14.5 5.5 a4 4 0 0 0 4.9 4.9 L11 18.8 a2 2 0 0 1 -2.8 -2.8 Z" stroke={stroke} strokeWidth="1.75" strokeLinejoin="round" fill="none"/>
+      </svg>
+    );
+    case 'refund': return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <path d="M9 7 L5 11 L9 15 M5 11 H15 a4 4 0 0 1 0 8 H12" stroke={stroke} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
+      </svg>
+    );
+    default: return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <circle cx="12" cy="12" r="7" stroke={stroke} strokeWidth="1.75" fill="none"/>
+        <circle cx="12" cy="12" r="1.5" fill={stroke}/>
+      </svg>
+    );
   }
 };
 

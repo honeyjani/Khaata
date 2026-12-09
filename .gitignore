@@ -1,0 +1,15 @@
+# secrets
+.env
+*.key
+# local data (personal financial records)
+backend/data/
+*.db
+*.pdf
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# old in-browser code, kept locally for reference only (contains personal names)
+legacy/

@@ -6,8 +6,9 @@ const _scale = (val, max, span) => Math.max(2, (val / max) * span);
 
 // ---------- 1. MoneyRiver: income splits into category streams ----------
 
-const MoneyRiver = ({ width = 760, height = 240, income, breakdown, categories }) => {
+const MoneyRiver = ({ width = 760, height = 240, breakdown, headLabel = 'Spent' }) => {
   const total = breakdown.reduce((a,b)=>a+b.value,0);
+  if (!(total > 0)) return <div style={{ color:'var(--ink-3)', fontSize:14, padding:'24px 0' }}>No spending this month.</div>;
   const headW = width * 0.32;
   const headX = (width - headW) / 2;
   const topY = 18;
@@ -23,7 +24,7 @@ const MoneyRiver = ({ width = 760, height = 240, income, breakdown, categories }
             fill="var(--ink)" stroke="var(--ink)" strokeWidth="1.5"/>
       <text x={headX + headW/2} y={topY + 21} textAnchor="middle"
             fontFamily="Bricolage Grotesque" fontSize="15" fontWeight="700" fill="var(--paper)">
-        Income · {fmtINRCompact(income)}
+        {headLabel} · {fmtINRCompact(total)}
       </text>
 
       {/* streams */}
@@ -64,6 +65,7 @@ const MoneyRiver = ({ width = 760, height = 240, income, breakdown, categories }
         const w = (c.value / total) * (width - 24);
         const x1 = 12 + cats.slice(0, i).reduce((a,b)=>a+(b.value/total)*(width-24), 0);
         const xc = x1 + w/2;
+        if (w < 58) return null;  // too narrow to label; the "By category" card lists every category
         return (
           <g key={'lbl'+c.id} transform={`translate(${xc} ${bottomY - 14})`}>
             <text textAnchor="middle" fontSize="10.5" fontWeight="600"
@@ -78,14 +80,6 @@ const MoneyRiver = ({ width = 760, height = 240, income, breakdown, categories }
         );
       })}
 
-      {/* "saved" remainder hand-drawn callout */}
-      <g transform={`translate(${width - 120} ${topY - 4})`}>
-        <path d="M0 14 Q 14 -6 60 0" stroke="var(--ink)" strokeWidth="1.5" fill="none" strokeLinecap="round"/>
-        <path d="M60 0 L54 -3 M60 0 L57 5" stroke="var(--ink)" strokeWidth="1.5" strokeLinecap="round"/>
-        <text x="64" y="2" fontFamily="Caveat" fontWeight="700" fontSize="18" fill="var(--ink)">
-          income in
-        </text>
-      </g>
     </svg>
   );
 };
@@ -94,17 +88,18 @@ const MoneyRiver = ({ width = 760, height = 240, income, breakdown, categories }
 
 const PLANT_KINDS = {
   food:'tree', transport:'cactus', groceries:'leaf', shopping:'flower',
-  bills:'mushroom', rent:'tree', health:'bud', fun:'flower'
+  bills:'mushroom', rent:'tree', health:'bud', fun:'flower', services:'cactus', other:'leaf'
 };
 
 const SpendingGarden = ({ data, onPick, picked, max }) => {
-  const entries = Object.entries(data);
+  const entries = Object.entries(data).filter(([,v]) => v > 0);
+  if (!entries.length) return <div style={{ color:'var(--ink-3)', fontSize:14 }}>No spending this month.</div>;
   const peak = max || Math.max(...entries.map(([,v]) => v));
   const minPx = 60, maxPx = 200;
   return (
     <div className="garden">
       {entries.map(([id, v]) => {
-        const cat = CAT_BY_ID[id];
+        const cat = catOf(id);
         const h = minPx + (v/peak) * (maxPx - minPx);
         const kind = PLANT_KINDS[id] || 'leaf';
         const active = picked === id;
@@ -139,16 +134,20 @@ const SpendingGarden = ({ data, onPick, picked, max }) => {
 
 // ---------- 3. CalendarHeatmap (28-day month w/ doodles) ----------
 
-const CalendarHeatmap = ({ daily, monthLabel = 'May', onPickDay, pickedDay }) => {
-  const max = Math.max(...daily);
-  const startWeekday = 3; // Wed = May 1 (mock)
+// startWeekday: 0 = Monday … 6 = Sunday. covered[i] = false when the statements don't include that day.
+const CalendarHeatmap = ({ daily, monthLabel = '', startWeekday = 0, covered, onPickDay, pickedDay }) => {
+  // Colour scale tops out at the 90th-percentile spending day, so one huge purchase doesn't wash out every
+  // other day. Days above the cap get full colour plus a 💸 marker.
+  const nonzero = daily.filter(v => v > 0).sort((a, b) => a - b);
+  const max = Math.max(1, nonzero.length >= 5 ? nonzero[Math.floor(nonzero.length * 0.9) - 1] : (nonzero[nonzero.length - 1] || 1));
+  const hasOutliers = nonzero.some(v => v > max);
   const cells = [];
   for (let i = 0; i < startWeekday; i++) cells.push(null);
-  daily.forEach((v, idx) => cells.push({ day: idx+1, v }));
+  daily.forEach((v, idx) => cells.push({ day: idx+1, v, known: covered ? covered[idx] !== false : true }));
   // pad to grid
   while (cells.length % 7 !== 0) cells.push(null);
 
-  const intensity = (v) => v === 0 ? 0 : Math.min(1, Math.pow(v/max, 0.6));
+  const intensity = (v) => v === 0 ? 0 : Math.min(1, Math.max(0.12, v / max));
 
   return (
     <div>
@@ -162,7 +161,7 @@ const CalendarHeatmap = ({ daily, monthLabel = 'May', onPickDay, pickedDay }) =>
               background: `color-mix(in oklab, var(--c1) ${t*100}%, var(--paper-2))`
             }}/>
           ))}
-          <span>more</span>
+          <span>{fmtINRCompact(max)}+</span>
         </div>
       </div>
       <div style={{ display:'grid', gridTemplateColumns:'repeat(7, 1fr)', gap: 6 }}>
@@ -171,28 +170,34 @@ const CalendarHeatmap = ({ daily, monthLabel = 'May', onPickDay, pickedDay }) =>
         ))}
         {cells.map((c, i) => {
           if (!c) return <div key={i}/>;
+          if (!c.known) return (
+            <div key={i} title={`${c.day}: not in your uploaded statements`} style={{ height:'clamp(38px, 6.5vw, 64px)', borderRadius:8, border:'1px dashed var(--line-soft)', padding:'4px 6px', opacity:.5 }}>
+              <span style={{ fontSize:10, color:'var(--ink-4)' }}>{c.day}</span>
+            </div>
+          );
           const t = intensity(c.v);
-          const big = c.v > max * 0.7;
+          const big = hasOutliers && c.v > max;
           const sel = pickedDay === c.day;
           return (
-            <button key={i} onClick={()=>onPickDay?.(c.day)} style={{
-              aspectRatio:'1', borderRadius: 8,
+            <button key={i} title={`${c.day}: ${fmtINR(c.v)}`} onClick={()=>onPickDay?.(c.day)} style={{
+              height:'clamp(38px, 6.5vw, 64px)', borderRadius: 8,
               border: sel ? '1.5px solid var(--ink)' : '1px solid var(--line-soft)',
               background: c.v === 0 ? 'var(--paper-2)' : `color-mix(in oklab, var(--c1) ${t*88}%, var(--paper-2))`,
-              cursor:'pointer', padding:0, position:'relative',
+              cursor:'pointer', position:'relative',
               display:'flex', alignItems:'flex-start', justifyContent:'flex-start',
               padding: '4px 6px', flexDirection:'column'
             }}>
-              <span style={{ fontSize:10, fontWeight:600, color: t > 0.5 ? 'var(--paper)' : 'var(--ink)', lineHeight:1 }}>{c.day}</span>
+              <span style={{ fontSize:10, fontWeight:600, color: t > 0.5 ? '#1F1812' : 'var(--ink)', lineHeight:1 }}>{c.day}</span>
               {big && (
                 <span style={{ position:'absolute', right:4, bottom:4, fontSize:12, lineHeight:1, transform:'rotate(8deg)' }}>
-                  {c.v > max * 0.9 ? '🎉' : '💸'}
+                  💸
                 </span>
               )}
             </button>
           );
         })}
       </div>
+      {hasOutliers && <div style={{ fontSize:11.5, color:'var(--ink-3)', marginTop:8 }}>💸 = unusually big day (over {fmtINR(max)}). Colours are scaled without them, so ordinary days stay readable.</div>}
     </div>
   );
 };
@@ -243,49 +248,40 @@ const CoinStackBars = ({ data, max, height = 180 }) => {
   );
 };
 
-// ---------- 5. TrendLines: spend vs income across months ----------
+// ---------- 5. TrendLines: spending (solid) vs sent to people (dashed) per month ----------
 
 const TrendLines = ({ data, height = 180 }) => {
+  if (!data.length) return null;
   const w = 720, h = height, padL = 36, padR = 16, padT = 12, padB = 28;
-  const peak = Math.max(...data.map(d => Math.max(d.spend, d.income)));
-  const x = (i) => padL + (i / (data.length - 1)) * (w - padL - padR);
+  const peak = Math.max(1, ...data.map(d => Math.max(d.spend, d.people || 0)));
+  const x = (i) => data.length === 1 ? (padL + w - padR) / 2 : padL + (i / (data.length - 1)) * (w - padL - padR);
   const y = (v) => padT + (1 - v / peak) * (h - padT - padB);
-
-  const pathFrom = (key) => data.map((d, i) => `${i===0?'M':'L'} ${x(i)} ${y(d[key])}`).join(' ');
-  const fillFrom = (key) =>
-    `${data.map((d, i) => `${i===0?'M':'L'} ${x(i)} ${y(d[key])}`).join(' ')} L ${x(data.length-1)} ${h-padB} L ${x(0)} ${h-padB} Z`;
+  const pathFrom = (key) => data.map((d, i) => `${i===0?'M':'L'} ${x(i)} ${y(d[key] || 0)}`).join(' ');
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} width="100%" style={{ display:'block' }}>
-      {/* gridlines */}
+    <svg viewBox={`0 0 ${w} ${h}`} width="100%" style={{ display:'block' }} role="img" aria-label="Monthly spending and money sent to people">
       {[0.25, 0.5, 0.75].map(t => (
         <line key={t} x1={padL} x2={w-padR} y1={padT + t*(h-padT-padB)} y2={padT + t*(h-padT-padB)}
               stroke="var(--line-soft)" strokeDasharray="3 4"/>
       ))}
-      {/* axis labels */}
       {data.map((d, i) => (
         <text key={i} x={x(i)} y={h-8} textAnchor="middle" fontSize="11"
               fill={d.current ? 'var(--ink)' : 'var(--ink-3)'} fontWeight={d.current ? 700 : 500}>
-          {d.m}
+          {d.m}{d.partial ? '*' : ''}
         </text>
       ))}
-      {/* income area (faint) */}
-      <path d={fillFrom('income')} fill="var(--c2)" fillOpacity=".18"/>
-      <path d={pathFrom('income')} fill="none" stroke="var(--c2)" strokeWidth="2.2"
-            strokeDasharray="5 4" strokeLinecap="round"/>
-      {/* spend line */}
-      <path d={pathFrom('spend')} fill="none" stroke="var(--c1)" strokeWidth="2.8"
-            strokeLinecap="round" strokeLinejoin="round"/>
-      {/* spend dots */}
+      <path d={pathFrom('people')} fill="none" stroke="var(--c5)" strokeWidth="2.2" strokeDasharray="5 4" strokeLinecap="round"/>
+      <path d={pathFrom('spend')} fill="none" stroke="var(--c1)" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"/>
       {data.map((d, i) => (
         <g key={i}>
+          <title>{`${d.label}: spent ${fmtINR(d.spend)}, sent to people ${fmtINR(d.people || 0)}`}</title>
+          <circle cx={x(i)} cy={y(d.people || 0)} r={3} fill="var(--paper)" stroke="var(--c5)" strokeWidth="1.5"/>
           <circle cx={x(i)} cy={y(d.spend)} r={d.current ? 6 : 4}
-                  fill={d.current ? 'var(--c1)' : 'var(--paper)'}
-                  stroke="var(--ink)" strokeWidth="1.5"/>
+                  fill={d.current ? 'var(--c1)' : 'var(--paper)'} stroke="var(--ink)" strokeWidth="1.5"/>
           {d.current && (
-            <g transform={`translate(${x(i)+10} ${y(d.spend)-8})`}>
-              <rect x="0" y="-12" width="62" height="18" rx="9" fill="var(--ink)"/>
-              <text x="31" y="1" textAnchor="middle" fontSize="11" fontWeight="700" fill="var(--paper)">
+            <g transform={`translate(${Math.min(x(i)+10, w-80)} ${Math.max(y(d.spend)-8, 16)})`}>
+              <rect x="0" y="-12" width="70" height="18" rx="9" fill="var(--ink)"/>
+              <text x="35" y="1" textAnchor="middle" fontSize="11" fontWeight="700" fill="var(--paper)">
                 {fmtINRCompact(d.spend)}
               </text>
             </g>
@@ -299,8 +295,9 @@ const TrendLines = ({ data, height = 180 }) => {
 // ---------- 6. CategoryBars: horizontal stacked bar w/ legend ----------
 
 const CategoryBars = ({ data, onPick, picked }) => {
-  const total = Object.values(data).reduce((a,b)=>a+b,0);
-  const entries = Object.entries(data).sort((a,b)=>b[1]-a[1]);
+  const entries = Object.entries(data).filter(([,v]) => v > 0).sort((a,b)=>b[1]-a[1]);
+  const total = entries.reduce((a,[,v])=>a+v,0);
+  if (!total) return <div style={{ color:'var(--ink-3)', fontSize:14 }}>No spending this month.</div>;
   return (
     <div>
       {/* the bar */}
@@ -310,7 +307,7 @@ const CategoryBars = ({ data, onPick, picked }) => {
         boxShadow:'var(--shadow-1)'
       }}>
         {entries.map(([id, v], i) => {
-          const cat = CAT_BY_ID[id];
+          const cat = catOf(id);
           const pct = (v/total) * 100;
           return (
             <button key={id} onClick={()=>onPick?.(id)} style={{
@@ -326,13 +323,13 @@ const CategoryBars = ({ data, onPick, picked }) => {
       {/* legend */}
       <div style={{ marginTop: 14 }}>
         {entries.map(([id, v]) => {
-          const cat = CAT_BY_ID[id];
+          const cat = catOf(id);
           const pct = (v/total) * 100;
           return (
             <div key={id} className="cat-row" onClick={()=>onPick?.(id)} style={{ cursor:'pointer' }}>
               <Ill.CatIcon id={id} size={22}/>
               <div className="row between" style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 600 }}>{cat.name}</div>
+                <div style={{ fontWeight: 600 }}>{cat.name} <span style={{ color:'var(--ink-3)', fontWeight:500, fontSize:12 }}>{Math.round(pct)}%</span></div>
               </div>
               <div className="cat-bar-wrap">
                 <div className="cat-bar" style={{ width: pct + '%', background: cat.color }}/>
@@ -349,6 +346,8 @@ const CategoryBars = ({ data, onPick, picked }) => {
 // ---------- 7. Sparkline ----------
 
 const Sparkline = ({ data, width = 90, height = 32, color = 'var(--c1)', fill = true }) => {
+  if (!data.length) return null;
+  if (data.length === 1) data = [data[0], data[0]];
   const peak = Math.max(...data, 1);
   const pts = data.map((v, i) => [(i/(data.length-1)) * width, height - 4 - (v/peak) * (height - 6)]);
   const d = pts.map((p,i)=>`${i===0?'M':'L'}${p[0]},${p[1]}`).join(' ');
@@ -380,7 +379,7 @@ const Donut = ({ data, size = 220, thickness = 36 }) => {
     const x3 = cx + r * Math.cos(a0), y3 = cy + r * Math.sin(a0);
     const large = ang > Math.PI ? 1 : 0;
     const d = `M ${x0} ${y0} A ${R} ${R} 0 ${large} 1 ${x1} ${y1} L ${x2} ${y2} A ${r} ${r} 0 ${large} 0 ${x3} ${y3} Z`;
-    return { d, id, v, color: CAT_BY_ID[id].color };
+    return { d, id, v, color: catOf(id).color };
   });
   return (
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
