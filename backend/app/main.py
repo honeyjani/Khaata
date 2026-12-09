@@ -1,176 +1,172 @@
-"""khaata API + static frontend.  Run:  cd backend && .venv/bin/uvicorn app.main:app --reload"""
+"""khaata API + static frontend.
+
+Stateless: the server stores nothing. Each visitor's transactions, categories and settings live in their own
+browser (localStorage) and are sent with each request; the server only parses PDFs, categorises names and
+does the arithmetic. That keeps several users' data apart and lets it run on serverless hosting (Vercel).
+
+Local run:  cd backend && .venv/bin/uvicorn app.main:app --reload
+Access:     if KHAATA_PASSWORD is set, every /api call except /api/health needs header X-Khaata-Key.
+"""
 from __future__ import annotations
 
+import hmac
 import logging
-from datetime import date
+from datetime import date, datetime
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analytics, categorize, config, db, gemini
+from . import analytics, categorize, config, gemini
 from .parser import NotAGPayStatement, parse_pdf
 
 logging.basicConfig(level=logging.INFO)
-app = FastAPI(title="khaata", version="2.0")
+app = FastAPI(title="khaata", version="3.0")
+
+MAX_PDF_BYTES = 4 * 1024 * 1024        # a GPay statement is ~100 KB; Vercel caps request bodies at 4.5 MB
+MAX_FILES = 6
+MAX_TXNS = 20000
+CATS = set(categorize.SPEND_CATEGORIES + [categorize.PERSON])
 
 
 @app.middleware("http")
-async def no_stale_cache(request, call_next):
+async def guard(request: Request, call_next):
+    path = request.url.path
+    if config.ACCESS_PASSWORD and path.startswith("/api/") and path != "/api/health":
+        given = request.headers.get("x-khaata-key", "")
+        if not hmac.compare_digest(given.encode(), config.ACCESS_PASSWORD.encode()):
+            return JSONResponse({"detail": "Wrong or missing access password."}, status_code=401)
+    response = await call_next(request)
     # The UI is several separate .jsx files; if the browser caches some and not others after an update,
     # old and new code mix and buttons silently stop working. Make it revalidate every time (304s keep it fast).
-    response = await call_next(request)
     response.headers["Cache-Control"] = "no-cache"
     return response
-MAX_PDF_BYTES = 25 * 1024 * 1024
 
 
-def _income(con) -> float:
+# ---------- request models (the browser's data) ----------
+
+class Txn(BaseModel):
+    key: str = Field(max_length=80)
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    time: str = Field("", max_length=12)
+    kind: str = Field(pattern=r"^(debit|credit|self)$")
+    name: str = Field(max_length=200)
+    merchant: str = Field(max_length=200)
+    amount: float = Field(ge=0, le=1e10)
+    upi_id: str = Field("", max_length=40)
+    account: str = Field("", max_length=120)
+    source_file: str = Field("", max_length=200)
+
+
+class Period(BaseModel):
+    start: str | None = None
+    end: str | None = None
+
+
+class Data(BaseModel):
+    transactions: list[Txn] = Field(default_factory=list, max_length=MAX_TXNS)
+    categories: dict[str, str] = Field(default_factory=dict)     # merchant -> category
+    periods: list[Period] = Field(default_factory=list, max_length=500)
+    income: float = Field(0, ge=0, le=1e10)
+
+
+def _time_key(t: str) -> str:
     try:
-        return float(db.get_settings(con).get("income") or 0)
+        return datetime.strptime(t, "%I:%M %p").strftime("%H:%M")
     except ValueError:
-        return 0.0
+        return t or ""
 
 
-def _missing_names(con) -> list[str]:
-    return [r["merchant"] for r in con.execute(
-        "SELECT DISTINCT t.merchant FROM transactions t LEFT JOIN merchant_categories m ON m.merchant=t.merchant "
-        "WHERE m.merchant IS NULL AND t.kind != 'self'")]
+def _rows(d: Data) -> list[dict]:
+    """Transactions joined with their category, newest first (same shape analytics expects)."""
+    rows = []
+    for t in d.transactions:
+        cat = d.categories.get(t.merchant)
+        rows.append({**t.model_dump(), "category": cat if cat in CATS else "other"})
+    rows.sort(key=lambda r: (r["date"], _time_key(r["time"])), reverse=True)
+    return rows
 
 
-def _categorize_missing(con) -> dict:
-    names = _missing_names(con)
-    new, report = categorize.categorize(names, db.category_cache(con))
-    con.executemany("INSERT OR REPLACE INTO merchant_categories(merchant, category, source) VALUES(?,?,?)",
-                    [(n, c, s) for n, (c, s) in new.items()])
-    return report
+def _periods(d: Data) -> list[tuple[str, str]]:
+    return [(p.start, p.end) for p in d.periods if p.start and p.end]
 
+
+# ---------- endpoints ----------
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "ai": gemini.status()}
+    return {"ok": True, "ai": gemini.status(), "password_required": bool(config.ACCESS_PASSWORD)}
 
 
-@app.post("/api/upload")
-async def upload(files: list[UploadFile] = File(...), categorize_now: bool = Query(True, alias="categorize")):
-    """categorize=false stores the transactions and returns at once, so the UI can show progress and then call
-    POST /api/categorize as a separate step."""
-    reports = []
-    with db.connect() as con:
-        for f in files:
-            data = await f.read()
-            rep = {"file": f.filename}
-            if not data[:5] == b"%PDF-":
-                reports.append({**rep, "error": "Not a PDF file."}); continue
-            if len(data) > MAX_PDF_BYTES:
-                reports.append({**rep, "error": "PDF is larger than 25 MB."}); continue
-            try:
-                res = parse_pdf(data)
-            except NotAGPayStatement as e:
-                reports.append({**rep, "error": f"{e} Only Google Pay statement PDFs are supported right now."}); continue
-            except Exception as e:  # corrupt / encrypted PDF
-                reports.append({**rep, "error": f"Could not read this PDF ({type(e).__name__})."}); continue
-            before = con.total_changes
-            con.executemany(
-                "INSERT OR IGNORE INTO transactions(key,date,time,kind,name,merchant,amount,upi_id,account,source_file) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?)",
-                [(t.key, t.date, t.time, t.kind, t.name, categorize.canonical(t.name), t.amount, t.upi_id, t.account,
-                  f.filename) for t in res.transactions])
-            added = con.total_changes - before
-            con.execute("INSERT INTO uploads(file,period_start,period_end,parsed,added,duplicates) VALUES(?,?,?,?,?,?)",
-                        (f.filename, res.period_start, res.period_end, len(res.transactions), added,
-                         len(res.transactions) - added))
-            reports.append({**rep, **res.summary(), "added": added, "duplicates": len(res.transactions) - added})
-        cat_report = _categorize_missing(con) if categorize_now else None
-        pending = len(_missing_names(con))
-        total = con.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+@app.post("/api/parse")
+async def parse(files: list[UploadFile] = File(...)):
+    """Read GPay statement PDFs and return their transactions. Nothing is stored."""
+    if len(files) > MAX_FILES:
+        raise HTTPException(413, f"Upload at most {MAX_FILES} files at a time.")
+    reports, txns = [], []
+    for f in files:
+        data = await f.read()
+        rep = {"file": f.filename}
+        if not data[:5] == b"%PDF-":
+            reports.append({**rep, "error": "Not a PDF file."}); continue
+        if len(data) > MAX_PDF_BYTES:
+            reports.append({**rep, "error": "PDF is larger than 4 MB."}); continue
+        try:
+            res = parse_pdf(data)
+        except NotAGPayStatement as e:
+            reports.append({**rep, "error": f"{e} Only Google Pay statement PDFs are supported right now."}); continue
+        except Exception as e:  # corrupt / encrypted PDF
+            reports.append({**rep, "error": f"Could not read this PDF ({type(e).__name__})."}); continue
+        reports.append({**rep, **res.summary()})
+        txns += [{"key": t.key, "date": t.date, "time": t.time, "kind": t.kind, "name": t.name,
+                  "merchant": categorize.canonical(t.name), "amount": t.amount, "upi_id": t.upi_id or "",
+                  "account": t.account or "", "source_file": f.filename} for t in res.transactions]
     if not any("error" not in r for r in reports):
         raise HTTPException(422, {"files": reports})
-    return {"files": reports, "categorization": cat_report, "names_to_categorize": pending,
-            "total_transactions": total}
+    return {"files": reports, "transactions": txns}
+
+
+class CategorizeIn(BaseModel):
+    names: list[str] = Field(max_length=3000)
 
 
 @app.post("/api/categorize")
-def categorize_pending():
-    """Categorise payees that don't have a category yet (rules first, then Gemini, then offline fallback)."""
-    with db.connect() as con:
-        report = _categorize_missing(con)
-    return {"categorization": report}
+def categorize_names(body: CategorizeIn):
+    """Category for each payee name: rules first, then Gemini, then an offline fallback."""
+    names = sorted({n[:200] for n in body.names if n})
+    new, report = categorize.categorize(names, {})
+    return {"categories": {n: {"category": c, "source": s} for n, (c, s) in new.items()}, "report": report}
 
 
-@app.get("/api/dashboard")
-def dashboard(month: str | None = Query(None, pattern=r"^\d{4}-\d{2}$")):
-    with db.connect() as con:
-        txns, periods, income = db.all_transactions(con), db.coverage(con), _income(con)
-        settings = db.get_settings(con)
-    out = analytics.dashboard(txns, periods, month, income, today=date.today())
-    out["settings"] = {"name": settings.get("name", ""), "income": income}
-    with db.connect() as con:
-        out["names_to_categorize"] = len(_missing_names(con))
+class DashboardIn(Data):
+    month: str | None = Field(None, pattern=r"^\d{4}-\d{2}$")
+
+
+@app.post("/api/dashboard")
+def dashboard(body: DashboardIn):
+    out = analytics.dashboard(_rows(body), _periods(body), body.month, body.income, today=date.today())
     out["ai"] = gemini.status()
     return out
 
 
-@app.get("/api/transactions")
-def transactions(month: str | None = Query(None, pattern=r"^\d{4}-\d{2}$"), category: str | None = None):
-    with db.connect() as con:
-        rows = db.all_transactions(con)
+class TransactionsIn(Data):
+    month: str | None = Field(None, pattern=r"^\d{4}-\d{2}$")
+    category: str | None = None
+
+
+@app.post("/api/transactions")
+def transactions(body: TransactionsIn):
     out = []
-    for t in rows:
-        if month and not t["date"].startswith(month):
+    for t in _rows(body):
+        if body.month and not t["date"].startswith(body.month):
             continue
         cls = analytics.classify(t)
         cat = "self" if cls == "self" else (categorize.REFUND if cls == "refund" else t["category"])
-        if category and category != cat:
+        if body.category and body.category != cat:
             continue
         out.append({**t, "category": cat, "flow": cls})
     return {"transactions": out, "count": len(out)}
-
-
-class CategoryIn(BaseModel):
-    category: str
-
-
-@app.put("/api/merchants/{merchant}/category")
-def set_category(merchant: str, body: CategoryIn):
-    if body.category not in categorize.SPEND_CATEGORIES + [categorize.PERSON]:
-        raise HTTPException(400, "unknown category")
-    with db.connect() as con:
-        if not con.execute("SELECT 1 FROM transactions WHERE merchant=?", (merchant,)).fetchone():
-            raise HTTPException(404, "merchant not found")
-        con.execute("INSERT OR REPLACE INTO merchant_categories(merchant,category,source) VALUES(?,?,'user')",
-                    (merchant, body.category))
-    return {"merchant": merchant, "category": body.category}
-
-
-class SettingsIn(BaseModel):
-    name: str | None = Field(None, max_length=60)
-    income: float | None = Field(None, ge=0, le=1e9)
-
-
-@app.get("/api/settings")
-def get_settings():
-    with db.connect() as con:
-        s = db.get_settings(con)
-        return {"name": s.get("name", ""), "income": _income(con)}
-
-
-@app.put("/api/settings")
-def put_settings(body: SettingsIn):
-    with db.connect() as con:
-        if body.name is not None:
-            db.set_setting(con, "name", body.name.strip())
-        if body.income is not None:
-            db.set_setting(con, "income", body.income)
-    return get_settings()
-
-
-@app.delete("/api/data")
-def clear_data():
-    with db.connect() as con:
-        for t in ("transactions", "uploads", "merchant_categories", "settings"):
-            con.execute(f"DELETE FROM {t}")
-    return {"cleared": True}
 
 
 NOTES_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["title", "body"], "properties": {
@@ -178,11 +174,11 @@ NOTES_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["title
 
 
 @app.post("/api/insights/ai")
-def ai_insights(month: str | None = Query(None, pattern=r"^\d{4}-\d{2}$")):
+def ai_insights(body: DashboardIn):
     """Gemini writes 3 short notes from AGGREGATES only (no people's names, no transaction list)."""
     if not gemini.enabled():
-        raise HTTPException(503, "AI is off: set GEMINI_API_KEY in backend/.env")
-    d = dashboard(month)
+        raise HTTPException(503, "AI is off: no GEMINI_API_KEY is set on the server.")
+    d = dashboard(body)
     if d.get("empty"):
         raise HTTPException(404, "no data")
     facts = {
@@ -207,5 +203,8 @@ def ai_insights(month: str | None = Query(None, pattern=r"^\d{4}-\d{2}$")):
     return {"notes": notes[:3], "model": gemini.status()["last_model_used"]}
 
 
-# Serve ONLY the frontend folder (never the backend dir, which holds .env and the database).
-app.mount("/", StaticFiles(directory=config.PROJECT_DIR / "frontend", html=True), name="frontend")
+# Local run: serve ONLY the frontend folder (never backend/, which holds .env). On Vercel the frontend is
+# served as static files instead and this folder isn't bundled with the function.
+_FRONTEND = config.PROJECT_DIR / "frontend"
+if _FRONTEND.is_dir():
+    app.mount("/", StaticFiles(directory=_FRONTEND, html=True), name="frontend")

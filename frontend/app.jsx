@@ -8,15 +8,31 @@ const App = () => {
   const [, setVersion] = React.useState(0);
   const [loadError, setLoadError] = React.useState('');
 
+  const [locked, setLocked] = React.useState(false);
+
+  const start = React.useCallback(() => {
+    setLoadError('');
+    return Store.load()
+      .then(d => {
+        setLocked(false);
+        setRoute(r => r.name === 'loading' ? { name: d.empty ? 'onboarding' : 'dashboard' } : r);
+        if (Store.missingCount() > 0) Store.categorizeMissing().then(() => Store.reload()).catch(() => {});
+      })
+      .catch(e => { if (e.status !== 401) setLoadError(e.message || 'Could not reach the khaata server.'); });
+  }, []);
+
   React.useEffect(() => {
     const off = Store.subscribe(() => setVersion(v => v + 1));
-    Store.load()
-      .then(d => {
-        setRoute({ name: d.empty ? 'onboarding' : 'dashboard' });
-        if (d.names_to_categorize > 0) API.post('/api/categorize').then(() => Store.reload()).catch(() => {});
+    const onLocked = () => setLocked(true);
+    window.addEventListener('khaata:locked', onLocked);
+    API.get('/api/health')
+      .then(h => {
+        Store.setAiStatus(h.ai);
+        if (h.password_required && !API.hasKey()) setLocked(true);
+        else start();
       })
-      .catch(e => setLoadError(e.message || 'Could not reach the khaata server.'));
-    return off;
+      .catch(() => setLoadError('Could not reach the khaata server.'));
+    return () => { off(); window.removeEventListener('khaata:locked', onLocked); };
   }, []);
 
   const go = (next) => { setRoute(typeof next==='string'?{name:next}:next); window.scrollTo({top:0,behavior:'instant'}); };
@@ -35,10 +51,12 @@ const App = () => {
       <div className="card" style={{ maxWidth:440 }}>
         <h2 className="font-display" style={{ fontSize:22, marginBottom:8 }}>Can't reach the khaata server</h2>
         <p style={{ color:'var(--ink-3)', fontSize:14 }}>{loadError}</p>
-        <p style={{ color:'var(--ink-3)', fontSize:13, marginTop:8 }}>Start it with <code>cd backend &amp;&amp; .venv/bin/uvicorn app.main:app --port 8765</code>, then reload this page.</p>
+        <p style={{ color:'var(--ink-3)', fontSize:13, marginTop:8 }}>Check your connection and reload this page.</p>
       </div>
     </div>
   );
+
+  if (locked) return <PasswordGate className={rootClass} onUnlock={start}/>;
 
   if (route.name==='loading') return (
     <div className={rootClass} style={{ minHeight:'100vh', display:'grid', placeItems:'center' }}>
@@ -47,9 +65,8 @@ const App = () => {
   );
 
   async function clearAll() {
-    if (!confirm('Delete all uploaded statements, transactions and settings from this computer?')) return;
-    await API.del('/api/data');
-    await Store.load();
+    if (!confirm('Delete all statements, transactions and settings saved in this browser? Export a backup first if you want to keep them.')) return;
+    await Store.clearAll();
     go({ name:'onboarding' });
   }
 
@@ -81,8 +98,61 @@ const App = () => {
         <IncomeInput/>
         <TweakSection label="Data"/>
         <TweakButton label="Upload statements" onClick={()=>go({name:'onboarding'})}/>
+        <TweakButton label="Export backup" onClick={()=>Store.exportBackup()}/>
+        <BackupImport onDone={()=>go({name: Store.hasData() ? 'dashboard' : 'onboarding'})}/>
         <TweakButton label="Delete all data" onClick={clearAll}/>
+        <div style={{ fontSize:11.5, color:'var(--ink-3)', padding:'6px 0 2px', lineHeight:1.45 }}>
+          Your data is saved only in this browser. Export a backup now and then — clearing browser data deletes it.
+        </div>
       </TweaksPanel>
+    </div>
+  );
+};
+
+const BackupImport = ({ onDone }) => {
+  const ref = React.useRef(null);
+  async function pick(e) {
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (!f) return;
+    try {
+      const r = await Store.importBackup(f);
+      alert(`Backup imported: ${r.added} new transactions (${r.total} in total).`);
+      if (Store.missingCount() > 0) Store.categorizeMissing().then(() => Store.reload()).catch(() => {});
+      onDone && onDone();
+    } catch (err) { alert(err.message || 'Could not read that backup file.'); }
+  }
+  return (
+    <>
+      <TweakButton label="Import backup" onClick={()=>ref.current?.click()}/>
+      <input ref={ref} type="file" accept="application/json,.json" style={{ display:'none' }} onChange={pick}/>
+    </>
+  );
+};
+
+const PasswordGate = ({ className, onUnlock }) => {
+  const [val, setVal] = React.useState('');
+  const [err, setErr] = React.useState(API.hasKey() ? 'That password did not work.' : '');
+  const [busy, setBusy] = React.useState(false);
+  async function submit(e) {
+    e.preventDefault();
+    if (!val.trim()) return;
+    setBusy(true); setErr('');
+    API.setKey(val.trim());
+    try { await API.post('/api/dashboard', { transactions: [] }); await onUnlock(); }
+    catch (x) { setErr(x.status === 401 ? 'That password did not work.' : (x.message || 'Something went wrong.')); }
+    setBusy(false);
+  }
+  return (
+    <div className={className} style={{ minHeight:'100vh', display:'grid', placeItems:'center', padding:24 }}>
+      <form className="card" onSubmit={submit} style={{ width:'100%', maxWidth:400 }}>
+        <h2 className="font-display" style={{ fontSize:26, marginBottom:6 }}>khaata</h2>
+        <p style={{ color:'var(--ink-3)', fontSize:14, marginBottom:14 }}>Enter the access password you were given.</p>
+        <input type="password" autoFocus value={val} onChange={e=>setVal(e.target.value)} placeholder="Access password"
+          style={{ width:'100%', font:'inherit', fontSize:15, padding:'10px 12px', border:'1.25px solid var(--ink)', borderRadius:'var(--r-md)', background:'var(--paper)', color:'var(--ink)', outline:'none', boxSizing:'border-box' }}/>
+        {err && <div style={{ color:'var(--c1)', fontSize:13, marginTop:8 }}>{err}</div>}
+        <button className="btn btn-primary" type="submit" disabled={busy} style={{ marginTop:14, width:'100%', justifyContent:'center' }}>{busy ? 'Checking…' : 'Open khaata'}</button>
+        <p style={{ color:'var(--ink-3)', fontSize:12, marginTop:12 }}>Your statements stay in this browser; the server keeps nothing.</p>
+      </form>
     </div>
   );
 };
@@ -92,8 +162,7 @@ const IncomeInput = () => {
   const [saved, setSaved] = React.useState(false);
   async function save() {
     const n = Math.max(0, parseInt(String(val).replace(/,/g,'')) || 0);
-    await API.put('/api/settings', { income: n });
-    await Store.reload();
+    await Store.setSettings({ income: n });
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   }
@@ -119,8 +188,7 @@ const NameInput = () => {
   const [val, setVal] = React.useState(window.USER_NAME || '');
   const [saved, setSaved] = React.useState(false);
   async function save() {
-    await API.put('/api/settings', { name: val });
-    await Store.reload();
+    await Store.setSettings({ name: val.trim() });
     setSaved(true); setTimeout(() => setSaved(false), 2000);
   }
   return (

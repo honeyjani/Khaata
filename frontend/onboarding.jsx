@@ -6,7 +6,7 @@ const Onboarding = ({ onDone, hasData }) => {
   const [result, setResult] = React.useState(null);
 
   async function saveName() {
-    try { await API.put('/api/settings', { name }); } catch {}
+    try { await Store.setSettings({ name: name.trim() }); } catch {}
     setStep(1);
   }
 
@@ -19,7 +19,7 @@ const Onboarding = ({ onDone, hasData }) => {
             <div className="step-dots">{[0,1,2].map(i=><span key={i} className={`step-dot ${step===i?'active':step>i?'done':''}`}/>)}</div>
             {hasData && <button className="btn btn-ghost btn-sm" onClick={onDone}>Back to dashboard →</button>}
           </div>
-          {step===0 && <Welcome name={name} setName={setName} onNext={saveName}/>}
+          {step===0 && <Welcome name={name} setName={setName} onNext={saveName} onRestored={onDone}/>}
           {step===1 && <UploadStatement onDone={r=>{ setResult(r); setStep(2); }} onBack={()=>setStep(0)}/>}
           {step===2 && <UploadReport name={name} result={result} onMore={()=>setStep(1)} onDone={onDone}/>}
         </div>
@@ -45,13 +45,13 @@ const OnbSidePanel = ({ step }) => (
     <p style={{ color:'var(--ink-2)', maxWidth:340, fontSize:15 }}>Drop in your GPay statement PDFs. khaata reads every transaction, sorts your spending into categories, and keeps a separate ledger of money between you and people.</p>
     <div className="onb-buddy" style={{ position:'absolute', right:18, bottom:14, opacity:.95 }}><Ill.MoneyBuddy size={120} mood={step>=2?'happy':'calm'}/></div>
     <div className="onb-sticker" style={{ position:'absolute', top:110, right:24, transform:'rotate(6deg)' }}>
-      <div className="card-flat" style={{ background:'var(--c4)', padding:'6px 10px', fontFamily:'Caveat', fontWeight:700, fontSize:18, lineHeight:1, borderRadius:8, boxShadow:'var(--shadow-1)' }}>runs on your computer</div>
+      <div className="card-flat" style={{ background:'var(--c4)', padding:'6px 10px', fontFamily:'Caveat', fontWeight:700, fontSize:18, lineHeight:1, borderRadius:8, boxShadow:'var(--shadow-1)' }}>saved in your browser</div>
     </div>
     <div className="onb-sprig" style={{ position:'absolute', top:-8, right:-8, opacity:.65 }}><Ill.Sprig size={86}/></div>
   </div>
 );
 
-const Welcome = ({ name, setName, onNext }) => (
+const Welcome = ({ name, setName, onNext, onRestored }) => (
   <div className="fade-up" style={{ display:'flex', flexDirection:'column', gap:18 }}>
     <span className="label">Step 1 of 2 · Welcome</span>
     <h2 className="font-display" style={{ fontSize:30 }}>Let's set up your khaata.</h2>
@@ -69,9 +69,33 @@ const Welcome = ({ name, setName, onNext }) => (
     </div>
     <div className="row gap-3" style={{ marginTop:8 }}>
       <button className="btn btn-primary" onClick={onNext}>Continue <ArrowRight/></button>
+      <RestoreBackup onDone={onRestored}/>
     </div>
   </div>
 );
+
+// For a new browser/device: bring in a file made with Settings → Export backup.
+const RestoreBackup = ({ onDone }) => {
+  const ref = React.useRef(null);
+  const [msg, setMsg] = React.useState('');
+  async function pick(e) {
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (!f) return;
+    setMsg('Restoring…');
+    try {
+      await Store.importBackup(f);
+      if (Store.missingCount() > 0) Store.categorizeMissing().then(() => Store.reload()).catch(() => {});
+      onDone();
+    } catch (err) { setMsg(err.message || 'Could not read that backup file.'); }
+  }
+  return (
+    <>
+      <button className="btn btn-ghost" onClick={() => ref.current?.click()}>Restore from a backup</button>
+      <input ref={ref} type="file" accept="application/json,.json" style={{ display:'none' }} onChange={pick}/>
+      {msg && <span style={{ fontSize:13, color:'var(--ink-3)', alignSelf:'center' }}>{msg}</span>}
+    </>
+  );
+};
 
 const Feature = ({ emoji, title, desc }) => (
   <div className="row gap-3" style={{ alignItems:'flex-start' }}>
@@ -101,14 +125,13 @@ const UploadStatement = ({ onDone, onBack }) => {
     const finish = () => { list.forEach(s => { if (s.state === 'active') s.state = 'done'; }); setSteps([...list]); };
     try {
       push(`Reading ${files.length} PDF${files.length > 1 ? 's' : ''}…`);
-      const r = await API.upload(files, false);
+      const r = await Store.addStatements(files);
       const ok = r.files.filter(f => !f.error);
       const found = ok.reduce((a, f) => a + f.transactions, 0), added = ok.reduce((a, f) => a + f.added, 0);
       list[list.length-1].text = `Read ${ok.length} of ${files.length} file${files.length > 1 ? 's' : ''}: ${added} new transaction${added === 1 ? '' : 's'}${found > added ? `, ${found - added} already loaded (skipped)` : ''}`;
       if (r.names_to_categorize > 0) {
         push(`Sorting ${r.names_to_categorize} new payee${r.names_to_categorize > 1 ? 's' : ''} into categories${ai.enabled ? ' (AI, can take up to a minute)' : ''}…`);
-        const c = await API.post('/api/categorize');
-        r.categorization = c.categorization;
+        r.categorization = await Store.categorizeMissing();
         list[list.length-1].text = `Sorted ${r.names_to_categorize} new payee${r.names_to_categorize > 1 ? 's' : ''} into categories`;
       }
       push('Updating your dashboard…');
@@ -199,7 +222,7 @@ const UploadReport = ({ name, result, onMore, onDone }) => {
       </div>
       {ok.length > 0 && (
         <div style={{ fontSize:12.5, color:'var(--ink-3)' }}>
-          {result.total_transactions} transactions stored in total.
+          {result.total_transactions} transactions saved in this browser.
           {(cat.rule||cat.ai||cat.heuristic) ? ` New names categorised: ${cat.rule||0} by rules, ${cat.ai||0} by AI, ${cat.heuristic||0} guessed as people/other.` : ''}
           {cat.ai_error ? ` AI was unavailable (${cat.ai_error}), so some shops may be under "Other".` : ''}
         </div>

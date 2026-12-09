@@ -23,4 +23,6 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODELS = [m.strip() for m in os.environ.get(
     "GEMINI_MODELS", "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",") if m.strip()]
 GEMINI_TIMEOUT_S = int(os.environ.get("GEMINI_TIMEOUT_S", "60"))
-DB_PATH = Path(os.environ.get("KHAATA_DB", BACKEND_DIR / "data" / "khaata.db"))
+# Shared access password for a hosted copy (set it in Vercel → Settings → Environment Variables).
+# Empty = no password (fine on your own laptop).
+ACCESS_PASSWORD = os.environ.get("KHAATA_PASSWORD", "")

@@ -116,7 +116,7 @@ const KpiRow = () => {
         : <button className="kpi-card" style={{ textAlign:'left', cursor:'pointer', font:'inherit', color:'inherit' }} onClick={async () => {
               const v = prompt('Your monthly take-home income (₹). GPay statements don\'t include salary.');
               const n = parseInt(String(v || '').replace(/,/g, ''));
-              if (n > 0) { await API.put('/api/settings', { income: n }); await Store.reload(); }
+              if (n > 0) { await Store.setSettings({ income: n }); }
             }}>
             <div className="label">Left from income</div>
             <div style={{ fontSize:14, color:'var(--ink-3)', marginTop:6 }}>Income not set</div>
@@ -310,7 +310,7 @@ const InsightsCard = () => {
   const notes = ai?.notes || AI_INSIGHTS;
   async function ask() {
     setBusy(true);
-    try { setAi(await API.post(`/api/insights/ai?month=${key}`)); }
+    try { setAi(await Store.aiNotes(key)); }
     catch (e) { setAi({ error: e.message }); }
     setBusy(false);
   }
@@ -352,9 +352,9 @@ const InsightsCard = () => {
 const useTransactions = (params) => {
   const [rows, setRows] = React.useState(null);
   const [err, setErr] = React.useState('');
-  const qs = new URLSearchParams(Object.entries(params).filter(([,v]) => v)).toString();
+  const qs = JSON.stringify(Object.fromEntries(Object.entries(params).filter(([,v]) => v)));
   const reload = React.useCallback(() => {
-    API.get('/api/transactions' + (qs ? '?' + qs : '')).then(r => { setRows(r.transactions); setErr(''); }).catch(e => setErr(e.message));
+    Store.transactions(JSON.parse(qs)).then(r => { setRows(r.transactions); setErr(''); }).catch(e => setErr(e.message));
   }, [qs]);
   React.useEffect(() => { setRows(null); reload(); }, [reload]);
   return { rows, err, reload };

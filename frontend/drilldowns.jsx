@@ -7,8 +7,7 @@ const CategorySelect = ({ merchant, value, onSaved }) => {
     const category = e.target.value;
     setBusy(true);
     try {
-      await API.put(`/api/merchants/${encodeURIComponent(merchant)}/category`, { category });
-      await Store.reload();
+      await Store.setCategory(merchant, category);
       onSaved?.(category);
     } catch (err) { alert(err.message); }
     setBusy(false);
